@@ -11,6 +11,8 @@ Ortam:
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.22.0: EKLENTİ ADI evbil — slug/imaj/depo evbil (evbil-addons, ghcr.io/sezaicetin/evbil-{arch}). HAOS'ta eklentinin kendi güncelleme
+        öğesi (adı "evbil" ya da eski "j8b") "self" sayılır. Davranış değişikliği yok.
 0.21.0: ALAN ADI GEÇİŞİ (j8b.net → evbil.com) — j8b.net 2027-02'de bitiyor. Eşleşme dosyasındaki broker adresi (j8b.net) ve
         eklenti seçeneğindeki api_url (api.j8b.net) SAKLANDIĞI GİBİ kalır; açılışta yalnız bu iki ESKİ adres yenisine çevrilir.
         Yeni adres TLS el sıkışmasıyla (sertifika + ad doğrulanarak) sınanır; hazır değilse eskisiyle devam edilir (sunucu
@@ -81,7 +83,7 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.21.0"
+AGENT_VERSION = "0.22.0"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -968,7 +970,7 @@ class Agent:
                         "skipped": a.get("skipped_version"), "auto": bool(a.get("auto_update")),
                         "backup": bool(int(a.get("supported_features") or 0) & self.UPD_FEAT_BACKUP),
                         "installable": bool(int(a.get("supported_features") or 0) & self.UPD_FEAT_INSTALL),
-                        "self": kind == "addon" and (dev.get("name") or "").strip().lower() == "j8b"})
+                        "self": kind == "addon" and (dev.get("name") or "").strip().lower() in ("evbil", "j8b")})   # 0.22.0 eklenti adı evbil
         for k in (self.kap_item(), self.kap_j8b_item()):
             if k: out = [x for x in out if x["entity_id"] != k["entity_id"]] + [k]
         return out
