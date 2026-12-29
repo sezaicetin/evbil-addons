@@ -3,7 +3,7 @@ name: evbil
 version: "0.23.0"
 slug: evbil
 description: "Evini tek yerden yönet. EvBil bulutuna güvenli bağlantı — verin evde kalır."
-url: https://j8b.net/nasil-calisir
+url: https://evbil.com/nasil-calisir
 image: "ghcr.io/sezaicetin/evbil-{arch}"
 arch: [aarch64, amd64]
 startup: services
@@ -17,7 +17,7 @@ homeassistant_api: true
 hassio_role: default
 options:
   pair_code: ""
-  api_url: "https://api.j8b.net"   # 0.21.0: ajan bu eski adresi api.evbil.com hazirsa kendisi cevirir; gecis gunu yeni adres yazilir
+  api_url: "https://api.evbil.com"   # gecis gunu 2026-12-29; eski kurulumlardaki api.j8b.net degerini ajan (0.21.0+) kendisi cevirir
   log_level: info
 schema:
   pair_code: str?
