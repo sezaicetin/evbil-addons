@@ -6,11 +6,13 @@ Aynı kod: (1) Mac'te geliştirme, (2) HA add-on konteyneri, (3) bağımsız Doc
 Ortam:
   HA_URL        http://192.168.1.225:8123        (add-on'da http://supervisor/core)
   HA_TOKEN      uzun ömürlü token                 (add-on'da SUPERVISOR_TOKEN)
-  J8B_API       https://api.evbil.com            (lab: http://127.0.0.1:8095)
+  EVBIL_API     https://api.evbil.com            (lab: http://127.0.0.1:8095)
   PAIR_CODE     ilk çalıştırmada eşleştirme kodu; sonrası STATE_FILE'dan okunur
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.24.0: AD GEÇİŞİ — ajan dosyası evbil_agent.py, ortam değişkenleri EVBIL_* (eski J8B_* de okunur). Davranış, veri dosyaları
+        (/data/j8b_*.json) ve kimlikler DEĞİŞMEDİ.
 0.23.0: MARKA EvBil — görünen adlar (sanal hava cihazı "EvBil Hava", güncelleme öğesi başlığı, iletiler) ve eklenti
         simge/logo EvBil. Kimlikler (device_id j8b_cloudless, update.j8b_update, integration j8b) DEĞİŞMEDİ.
 0.22.0: EKLENTİ ADI evbil — slug/imaj/depo evbil (evbil-addons, ghcr.io/sezaicetin/evbil-{arch}). HAOS'ta eklentinin kendi güncelleme
@@ -85,13 +87,16 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.23.0"
+AGENT_VERSION = "0.24.0"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 
 # ---- ortam: add-on icinde (SUPERVISOR_TOKEN var) varsayilanlar Supervisor'a gore; options.json okunur
 _OPTS = {}
+def _ortam(ad):
+    """Ortam değişkeni: önce EVBIL_<ad>, yoksa eski J8B_<ad> (0.24.0 ad geçişi; kutudaki eski compose ayarları bozulmaz)."""
+    return os.environ.get("EVBIL_" + ad) or os.environ.get("J8B_" + ad)
 try:
     with open("/data/options.json") as _f: _OPTS = json.load(_f)
 except Exception: pass
@@ -99,7 +104,7 @@ _SUP = os.environ.get("SUPERVISOR_TOKEN", "")
 HA_URL     = os.environ.get("HA_URL") or ("http://supervisor/core" if _SUP else "http://127.0.0.1:8123")
 HA_URL     = HA_URL.rstrip("/")
 HA_TOKEN   = os.environ.get("HA_TOKEN") or _SUP
-J8B_API    = (os.environ.get("J8B_API") or _OPTS.get("api_url") or "https://api.j8b.net").rstrip("/")   # 0.21.0: eski ad bilerek; api_gecir hazırsa yenisine çevirir
+EVBIL_API    = (_ortam("API") or _OPTS.get("api_url") or "https://api.j8b.net").rstrip("/")   # 0.21.0: eski ad bilerek; api_gecir hazırsa yenisine çevirir
 PAIR_CODE  = os.environ.get("PAIR_CODE") or str(_OPTS.get("pair_code") or "").strip().upper()
 STATE_FILE = os.environ.get("STATE_FILE") or ("/data/home.json" if os.path.isdir("/data") else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".home.json"))
 INSTALL    = os.environ.get("INSTALL_TYPE") or ("os" if _SUP else "dev")
@@ -107,11 +112,11 @@ HAOS_VERSION = ""
 # 0.15.0 Docker (container) kurulumu: Supervisor yok → HA Core güncellemesini kutudaki j8b-guncelleyici servisi yapar.
 # Ajan yalnız durum dosyasını OKUR (:ro) ve istek klasörüne istek.json YAZAR. Docker soketi ajana VERİLMEZ;
 # hedef sürümü servis kendisi belirler (en son kararlı sürüm), ajan ele geçse bile başka bir şey yaptıramaz.
-KAP_DURUM  = os.environ.get("J8B_GUNCELLEYICI_DURUM") or "/guncelleyici/durum.json"
-KAP_ISTEK  = os.environ.get("J8B_GUNCELLEYICI_ISTEK") or "/istek"
+KAP_DURUM  = _ortam("GUNCELLEYICI_DURUM") or "/guncelleyici/durum.json"
+KAP_ISTEK  = _ortam("GUNCELLEYICI_ISTEK") or "/istek"
 KAP_SURUYOR = {"indiriliyor", "durduruluyor", "kopyalaniyor", "baslatiliyor", "bekleniyor", "geri_aliniyor"}
 CORE_EID   = "update.home_assistant_core_update"
-J8B_EID    = "update.j8b_update"                 # 0.16.0: Docker kurulumunda EvBil'in kendi güncellemesi (HAOS'taki eklenti öğesiyle aynı ad)
+EVBIL_EID    = "update.j8b_update"                 # 0.16.0: Docker kurulumunda EvBil'in kendi güncellemesi (HAOS'taki eklenti öğesiyle aynı ad)
 KAP_BEKLEYEN = os.path.join(os.path.dirname(STATE_FILE) or ".", "kap_bekleyen.json")   # EvBil kendini güncellerken ajan kapanır; istek kimliği burada yaşar
 
 # ---- 0.21.0 alan adı geçişi: eski ad → yeni ad (yalnız tam eşleşme; alt alan/benzer ad çevrilmez)
@@ -213,7 +218,7 @@ async def ensure_paired(session):
     except Exception as e:
         log.warning("HA sürümü okunamadı: %s", e)
     body = {"code": PAIR_CODE, "agent": AGENT_VERSION, "ha": ha_ver, "haos": HAOS_VERSION, "install": INSTALL}
-    api = await asyncio.get_running_loop().run_in_executor(None, api_gecir, J8B_API)   # 0.21.0
+    api = await asyncio.get_running_loop().run_in_executor(None, api_gecir, EVBIL_API)   # 0.21.0
     async with session.post(api + "/v1/agent/pair", json=body) as r:
         j = await r.json()
     if not j.get("status"):
@@ -316,14 +321,14 @@ def wmo_to_state(code, is_day):
 import hashlib, hmac, base64, zlib, re, secrets, socket
 from aiohttp import web
 
-LOCAL_PORT   = int(os.environ.get("J8B_LOCAL_PORT") or 8126)
+LOCAL_PORT   = int(_ortam("LOCAL_PORT") or 8126)
 MQ_SINIR     = 4 * 1024 * 1024   # broker message_size_limit (scripts/mosquitto_kur.sh) ile aynı
 CONFIG_CACHE = os.path.join(os.path.dirname(STATE_FILE) or ".", "config_cache.json")
 ROLE_RANK    = {"guest": 1, "member": 2, "admin": 3, "owner": 4}
 # bulut beyaz listesiyle AYNI (api/kamber/models/commands.php $allowed / $data_keys)
 # ---- 0.12.0 TV'yi açma: SSDP ile LG TV bul → ARP'tan MAC → Wake on LAN
-TV_FILE = os.environ.get("J8B_TV_FILE") or ("/data/j8b_tv.json" if os.path.isdir("/data") else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".j8b_tv.json"))
-ARP_FILE = os.environ.get("J8B_ARP_FILE") or "/proc/net/arp"
+TV_FILE = _ortam("TV_FILE") or ("/data/j8b_tv.json" if os.path.isdir("/data") else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".j8b_tv.json"))
+ARP_FILE = _ortam("ARP_FILE") or "/proc/net/arp"
 LG_ST = "urn:lge-com:service:webos-second-screen:1"
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
@@ -334,7 +339,7 @@ def tv_oku():
     except Exception: return {}
 
 # ---- 0.13.0 TV uygulama ikonları
-IKON_FILE = os.environ.get("J8B_IKON_FILE") or os.path.join(os.path.dirname(TV_FILE), "j8b_ikon.json" if os.path.isdir("/data") else ".j8b_ikon.json")
+IKON_FILE = _ortam("IKON_FILE") or os.path.join(os.path.dirname(TV_FILE), "j8b_ikon.json" if os.path.isdir("/data") else ".j8b_ikon.json")
 IKON_SINIR = 128 * 1024          # API ile aynı (models/tvicons.php)
 IKON_TAZE  = 30 * 86400
 TV_KAPALI  = (None, "off", "unavailable", "unknown", "standby")
@@ -1000,7 +1005,7 @@ class Agent:
         if not j.get("kurulu"): return None                       # eski güncelleyici: EvBil işini bilmiyor
         son = str(j.get("son") or ""); is_ = self.kap.get("is") or {}; b = self.kap_bekleyen or {}
         suruyor = b.get("is") == "j8b" or is_.get("is") == "j8b" and is_.get("asama") in KAP_SURUYOR
-        return {"entity_id": J8B_EID, "kind": "addon", "title": "EvBil", "installed": AGENT_VERSION, "latest": son or AGENT_VERSION,
+        return {"entity_id": EVBIL_EID, "kind": "addon", "title": "EvBil", "installed": AGENT_VERSION, "latest": son or AGENT_VERSION,
                 "available": bool(son) and surum_t(son) > surum_t(AGENT_VERSION), "in_progress": suruyor, "pct": None,
                 "release_url": "https://github.com/sezaicetin/j8b-addons", "summary": "", "skipped": None, "auto": False,
                 "backup": False, "installable": True, "self": True}
@@ -1040,8 +1045,8 @@ class Agent:
             if a in KAP_SURUYOR: b["goruldu"] = True
             elif a in ("tamam", "geri_alindi", "hata"):
                 self.kap_bekleyen_yaz(None); ok = a == "tamam"
-                eid = J8B_EID if b.get("is") == "j8b" else CORE_EID
-                log.info("%s güncellemesi bitti: %s — %s", "j8b" if eid == J8B_EID else "Core", a, is_.get("mesaj") or "")
+                eid = EVBIL_EID if b.get("is") == "j8b" else CORE_EID
+                log.info("%s güncellemesi bitti: %s — %s", "j8b" if eid == EVBIL_EID else "Core", a, is_.get("mesaj") or "")
                 if self.mq_connected:
                     r = {"entity_id": eid, "ok": ok, "ts": int(time.time())}
                     if ok: r["version"] = is_.get("hedef")
@@ -1057,7 +1062,7 @@ class Agent:
                 b = self.kap_bekleyen
                 if b and not b.get("goruldu") and time.time() - b["t"] > 120:    # servis isteği 2 dk'da almadıysa (kapalı/kurulu değil)
                     self.kap_bekleyen_yaz(None); self.schedule_updates()
-                    if self.mq_connected: self.pub("event/update_result", {"entity_id": J8B_EID if b.get("is") == "j8b" else CORE_EID, "ok": False, "error": "Kutudaki güncelleyici isteği almadı (servis çalışmıyor olabilir)", "ts": int(time.time())}, 1, False)
+                    if self.mq_connected: self.pub("event/update_result", {"entity_id": EVBIL_EID if b.get("is") == "j8b" else CORE_EID, "ok": False, "error": "Kutudaki güncelleyici isteği almadı (servis çalışmıyor olabilir)", "ts": int(time.time())}, 1, False)
             except Exception as e: log.warning("güncelleyici durumu okunamadı: %s", e)
             await asyncio.sleep(3 if (self.kap_bekleyen or self.kap_yedek) else 15)
 
@@ -1148,7 +1153,7 @@ class Agent:
         Sonuç buluta event/update_result ile gider; bağlantı kopması sonucu DEĞİLDİR (yeniden başlama)."""
         eid = str(c.get("entity_id") or "")
         if eid == CORE_EID and self.kap_aktif(): return await self.kap_kur(c)
-        if eid == J8B_EID and self.kap_j8b_item(): return await self.kap_kur_j8b()
+        if eid == EVBIL_EID and self.kap_j8b_item(): return await self.kap_kur_j8b()
         if not eid.startswith("update.") or eid not in self._states: raise ValueError("güncelleme öğesi yok: " + eid)
         if not self.ha_up or self.ha is None: raise RuntimeError("Home Assistant şu an yanıt vermiyor (yeniden başlıyor olabilir)")
         st = self._states[eid]; a = st.get("attributes") or {}
