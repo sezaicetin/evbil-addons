@@ -1,6 +1,6 @@
 # evbil (eski adı j8b; 0.22.0'da slug/imaj/depo evbil oldu) — Home Assistant add-on. 0.3.0: slug/imaj adı da j8b (eski j8x kurulumu kaldırılıp yeniden kurulur, onarım koduyla aynı eve bağlanır) (ev tarafı ajan). Kaynak: j8b.net/agent/evbil_agent.py (scripts/addon_paketle.sh kopyalar)
 name: evbil
-version: "0.24.1"
+version: "0.25.0"
 slug: evbil
 description: "Evini tek yerden yönet. EvBil bulutuna güvenli bağlantı — verin evde kalır."
 url: https://evbil.com/nasil-calisir

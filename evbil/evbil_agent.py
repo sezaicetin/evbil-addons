@@ -11,6 +11,9 @@ Ortam:
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.25.0: MQTT ÖNEK GEÇİŞİ — konu kökü j8b/<uuid> → evbil/<uuid>. Bağlanınca evbil/<uuid>/yokla yankısıyla broker izni kanıtlanır
+        (SUBACK + kendi işaretinin geri gelmesi); kanıtlanırsa evbil/ kullanılır ve home.json onek=evbil yazılır, yoksa j8b/ kalır.
+        Geçişte eski j8b/ retained durumlar silinir; j8b/ komutları işlenmez (API iki öneke yayınlar → çift komut yok).
 0.24.1: DÜZELTME — imajda /app/j8b_agent.py bağlantısı (Docker compose entrypoint eski adı çağırıyordu, 0.24.0 açılmadı);
         güncelleme öğesinin yayın bağlantısı evbil-addons.
 0.24.0: AD GEÇİŞİ — ajan dosyası evbil_agent.py, ortam değişkenleri EVBIL_* (eski J8B_* de okunur). Davranış, veri dosyaları
@@ -80,7 +83,7 @@ Ortam:
 0.2.0 (M7): config.automations[] → EVDE çalışan kural motoru (tetik: to|above|below + for_sec; koşul: saat/gün/durum; eylem: call_service);
             cmd {actions:[…]} → sahne (sırayla uygula, tek ack); event/automation → bulutta çalışma kaydı.
 """
-import asyncio, base64, hashlib, json, os, sys, time, signal, ssl, logging
+import asyncio, base64, hashlib, json, os, sys, time, signal, ssl, logging, threading
 from datetime import datetime, timedelta
 try:
     from zoneinfo import ZoneInfo
@@ -89,7 +92,7 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.24.1"
+AGENT_VERSION = "0.25.0"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -231,6 +234,17 @@ async def ensure_paired(session):
     os.chmod(STATE_FILE, 0o600)
     log.info("Eşleşti: ev %s (%s)", st["name"], st["uuid"])
     return st
+
+
+def onek_yaz(st, onek):
+    """0.25.0: seçilen MQTT önekini eşleşme dosyasına yaz (atomik, 600). Sonraki açılış yoklamasız bu önekle başlar."""
+    st["onek"] = onek
+    try:
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as f: json.dump(st, f)
+        os.chmod(tmp, 0o600); os.replace(tmp, STATE_FILE)
+    except Exception as e:
+        log.warning("önek kaydedilemedi: %s", e)
 
 
 # ---------------------------------------------------------------- HA WebSocket istemcisi
@@ -804,7 +818,12 @@ class _Red(Exception):
 
 class Agent:
     def __init__(self, st):
-        self.st = st; self.uuid = st["uuid"]; self.root = "j8b/" + self.uuid
+        self.st = st; self.uuid = st["uuid"]
+        # 0.25.0 önek geçişi: konu kökü j8b/<uuid> → evbil/<uuid>. Broker evbil/'e izin verdiği kanıtlanınca geçilir ve
+        # durum dosyasına yazılır (st["onek"]); kanıt yoksa j8b/'de kalınır. Bkz. _on_connect / _onek_kanit.
+        self.onek = "evbil" if st.get("onek") == "evbil" else "j8b"
+        self.root = self.onek + "/" + self.uuid
+        self._yokla = None; self._yokla_mid = None; self._supur = False; self._yokla_kilit = threading.Lock()
         self.expose = set(); self.expose_all = False; self.config_seen = False
         self.rules = []; self.rule_tasks = {}; self.rule_last = {}; self._states = {}; self.tz = None      # M7 kural motoru; tz = HA'nın saat dilimi
         self.lat = None; self.lon = None; self.weather_task = None                                       # 0.4.0 hava (Open-Meteo)
@@ -828,6 +847,7 @@ class Agent:
         if m.get("tls"): self.mq.tls_set(cert_reqs=ssl.CERT_REQUIRED)
         self.mq.will_set(self.root + "/status", json.dumps({"online": False, "ts": int(time.time())}), qos=1, retain=True)
         self.mq.on_connect = self._on_connect; self.mq.on_message = self._on_message; self.mq.on_disconnect = self._on_disconnect
+        self.mq.on_subscribe = self._on_subscribe
 
     # --- MQTT (paho thread) → asyncio kuyruğu
     def _on_connect(self, c, u, flags, rc, props=None):
@@ -851,14 +871,81 @@ class Agent:
         self.auth_fail = 0
         if self._mq_seen: self.mq_drops += 1
         self._mq_seen = True
-        log.info("MQTT bağlı (rc=%s)", rc)
+        log.info("MQTT bağlı (rc=%s) · önek %s", rc, self.onek)
+        if self.onek == "evbil": return self._abone(c)
+        # 0.25.0: evbil/ izni var mı? Yankı yoklaması: evbil/<uuid>/yokla'ya abone ol (SUBACK), kendi işaretini yayınla,
+        # geri gelirse hem yayın hem alma izni kanıtlanmış olur. SUBACK tek başına yetmez (acl_file reddi de "kabul" der).
+        self._yokla = os.urandom(8).hex()
+        try: self._yokla_mid = c.subscribe("evbil/" + self.uuid + "/yokla", 1)[1]
+        except Exception: self._yokla_mid = None
+        self._zamanla(8.0, self._yokla_zaman_asimi, self._yokla)
+
+    @staticmethod
+    def _zamanla(sn, fn, *a):
+        t = threading.Timer(sn, fn, args=a); t.daemon = True; t.start()   # süreç kapanışını bekletmez
+
+    def _abone(self, c):
+        """Kökteki config + cmd aboneliği, sonra 'connected' olayı (durum/kayıt yayını kök kesinleştikten SONRA)."""
         c.subscribe([(self.root + "/config", 1), (self.root + "/cmd/#", 1)])
-        self.loop.call_soon_threadsafe(self.q.put_nowait, ("connected", None))
+        try: self.loop.call_soon_threadsafe(self.q.put_nowait, ("connected", None))
+        except RuntimeError: pass                                             # döngü kapanmış (kapanış sırasında)
+
+    def _on_subscribe(self, c, u, mid, reason_codes, props=None):
+        if mid is None or mid != self._yokla_mid: return
+        self._yokla_mid = None
+        r = reason_codes[0] if reason_codes else None
+        red = r is None or (r.is_failure if hasattr(r, "is_failure") else int(r) >= 128)
+        if red: return self._onek_kanit(None)                                    # broker evbil/ aboneliğini reddetti
+        c.publish("evbil/" + self.uuid + "/yokla", json.dumps({"n": self._yokla}), qos=1, retain=False)
+
+    def _yokla_zaman_asimi(self, n):
+        if self._yokla == n: self._onek_kanit(None)                              # yankı 8 sn'de gelmedi → j8b/'de kal
+
+    def _onek_kanit(self, n):
+        """Yoklama sonucu (paho ya da zamanlayıcı iş parçacığı): n = gelen işaret (eşleşirse evbil/), None = j8b/'de kal. Bir kez işler."""
+        with self._yokla_kilit:                                                   # yankı (paho) ve zaman aşımı (Timer) yarışmasın
+            if self._yokla is None: return
+            gecti = n is not None and n == self._yokla
+            self._yokla = None
+        try: self.mq.unsubscribe("evbil/" + self.uuid + "/yokla")
+        except Exception: pass
+        if gecti:
+            self.onek = "evbil"; self.root = "evbil/" + self.uuid
+            try: self.mq.will_set(self.root + "/status", json.dumps({"online": False, "ts": int(time.time())}), qos=1, retain=True)
+            except Exception as e: log.debug("will_set: %s", e)
+            log.info("MQTT önek geçişi: j8b/ → evbil/ (broker izni yankıyla doğrulandı)")
+            self.loop.call_soon_threadsafe(self.q.put_nowait, ("onek", "evbil"))
+            # eski önekteki bayat retained iletiler (status/state/registry/updates) temizlenir; 20 sn sonra abonelik bırakılır
+            self._supur = True
+            try: self.mq.subscribe("j8b/" + self.uuid + "/#", 0)
+            except Exception: pass
+            self._zamanla(20.0, self._supur_bitir)
+        else:
+            log.info("MQTT önek: evbil/ izni yok, j8b/ kullanılıyor")
+        self._abone(self.mq)
+
+    def _supur_bitir(self):
+        self._supur = False
+        try: self.mq.unsubscribe("j8b/" + self.uuid + "/#")
+        except Exception: pass
     def _on_disconnect(self, c, u, flags, rc, props=None):
         log.warning("MQTT koptu (rc=%s)", rc)
         if self.loop: self.loop.call_soon_threadsafe(self.q.put_nowait, ("disconnected", str(rc)))
     def _on_message(self, c, u, msg):
-        self.loop.call_soon_threadsafe(self.q.put_nowait, ("msg", (msg.topic, msg.payload)))
+        t = msg.topic
+        if t.endswith("/yokla"):                                                  # 0.25.0 önek yoklamasının yankısı
+            try: n = json.loads(msg.payload).get("n")
+            except Exception: n = None
+            if t == "evbil/" + self.uuid + "/yokla" and n: self._onek_kanit(n)
+            return
+        if not t.startswith(self.root + "/"):
+            # 0.25.0: kök dışı ileti (evbil/'e geçtikten sonra eski j8b/ öneki). API komutları İKİ öneke yayınlar → ASLA işlenmez.
+            # Süpürme süresince eski retained durum iletileri boş retained ile silinir (köprü yeniden başlarken bayat durum okumasın).
+            if self._supur and msg.retain and msg.payload and "/cmd/" not in t and not t.endswith("/config"):
+                try: c.publish(t, b"", qos=0, retain=True)
+                except Exception: pass
+            return
+        self.loop.call_soon_threadsafe(self.q.put_nowait, ("msg", (t, msg.payload)))
 
     def pub(self, sub, obj, qos=1, retain=False):
         if not self.mq_connected: return              # 0.9.0: buluttan kopukken yerel iş sürer; yayın bağlanınca yeniden yapılır
@@ -1819,6 +1906,8 @@ class Agent:
                     self.healthy = True
                 elif kind == "disconnected":
                     self.mq_connected = False; self.last_drop = ("mqtt: " + str(data))[:120]
+                elif kind == "onek":                                             # 0.25.0 seçilen önek kalıcı
+                    onek_yaz(self.st, data)
                 elif kind == "msg":
                     topic, payload = data
                     if topic.endswith("/config"): await self.handle_config(payload)
