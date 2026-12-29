@@ -1,7 +1,7 @@
 configuration:
   pair_code:
     name: Pairing code
-    description: The 8-character code you get from "Add home" in the j8b app (first setup only).
+    description: The 8-character code you get from "Add home" in the EvBil app (first setup only).
   api_url:
     name: API address
     description: Leave as is — default https://api.j8b.net

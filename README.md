@@ -1,6 +1,6 @@
 # evbil Add-ons for Home Assistant
 
-**j8b** — evini tek yerden yönet, verin evde kalsın. https://j8b.net
+**EvBil** — evini tek yerden yönet, verin evde kalsın. https://j8b.net
 
 ## Kurulum
 1. Home Assistant → Ayarlar → Eklentiler → Eklenti Mağazası → sağ üst ⋮ → **Depolar**

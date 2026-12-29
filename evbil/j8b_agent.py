@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-j8b ajanı — ev tarafı. HA'ya public WebSocket API ile bağlanır, broker'a docs/MQTT-SOZLESME.md sözleşmesiyle konuşur.
+EvBil ajanı — ev tarafı. HA'ya public WebSocket API ile bağlanır, broker'a docs/MQTT-SOZLESME.md sözleşmesiyle konuşur.
 Aynı kod: (1) Mac'te geliştirme, (2) HA add-on konteyneri, (3) bağımsız Docker. Fark yalnız ortam değişkenleri.
 
 Ortam:
@@ -11,6 +11,8 @@ Ortam:
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.23.0: MARKA EvBil — görünen adlar (sanal hava cihazı "EvBil Hava", güncelleme öğesi başlığı, iletiler) ve eklenti
+        simge/logo EvBil. Kimlikler (device_id j8b_cloudless, update.j8b_update, integration j8b) DEĞİŞMEDİ.
 0.22.0: EKLENTİ ADI evbil — slug/imaj/depo evbil (evbil-addons, ghcr.io/sezaicetin/evbil-{arch}). HAOS'ta eklentinin kendi güncelleme
         öğesi (adı "evbil" ya da eski "j8b") "self" sayılır. Davranış değişikliği yok.
 0.21.0: ALAN ADI GEÇİŞİ (j8b.net → evbil.com) — j8b.net 2027-02'de bitiyor. Eşleşme dosyasındaki broker adresi (j8b.net) ve
@@ -57,7 +59,7 @@ Ortam:
        yerel erişim çalışır. Kayıt defteri HA bağlanınca buluttan BAĞIMSIZ kurulur. status.local = {ips, port}.
 0.8.0: KAYIT DÜZENLEME — cmd {domain:j8b, service:registry, entity_id, name?, area_id?, new_area?, icon?, hidden?}
        Home Assistant'ın KENDİ kayıt defterine yazılır (config/entity_registry/update; yeni oda: area_registry/create).
-       Tek doğru kaynak HA kalır: j8b paneli, HA arayüzü, telefon ve duvar paneli aynı adı/odayı görür. Yalnız bu 4 alan;
+       Tek doğru kaynak HA kalır: EvBil paneli, HA arayüzü, telefon ve duvar paneli aynı adı/odayı görür. Yalnız bu 4 alan;
        silme/devre dışı bırakma YOK. HA tarafında yapılan kayıt değişiklikleri de (registry_updated olayları) buluta yansır.
 0.7.2: güncelleme öğesine 'installable' (HA update.install'ı destekliyor mu); HACS öğeleri entity platform'una göre 'hacs'.
 0.7.1: HA'dan silinen varlık (ör. kaldırılan eklentinin update.* öğesi) önbellekten ve güncelleme listesinden düşer.
@@ -83,7 +85,7 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.22.0"
+AGENT_VERSION = "0.23.0"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -109,8 +111,8 @@ KAP_DURUM  = os.environ.get("J8B_GUNCELLEYICI_DURUM") or "/guncelleyici/durum.js
 KAP_ISTEK  = os.environ.get("J8B_GUNCELLEYICI_ISTEK") or "/istek"
 KAP_SURUYOR = {"indiriliyor", "durduruluyor", "kopyalaniyor", "baslatiliyor", "bekleniyor", "geri_aliniyor"}
 CORE_EID   = "update.home_assistant_core_update"
-J8B_EID    = "update.j8b_update"                 # 0.16.0: Docker kurulumunda j8b'nin kendi güncellemesi (HAOS'taki eklenti öğesiyle aynı ad)
-KAP_BEKLEYEN = os.path.join(os.path.dirname(STATE_FILE) or ".", "kap_bekleyen.json")   # j8b kendini güncellerken ajan kapanır; istek kimliği burada yaşar
+J8B_EID    = "update.j8b_update"                 # 0.16.0: Docker kurulumunda EvBil'in kendi güncellemesi (HAOS'taki eklenti öğesiyle aynı ad)
+KAP_BEKLEYEN = os.path.join(os.path.dirname(STATE_FILE) or ".", "kap_bekleyen.json")   # EvBil kendini güncellerken ajan kapanır; istek kimliği burada yaşar
 
 # ---- 0.21.0 alan adı geçişi: eski ad → yeni ad (yalnız tam eşleşme; alt alan/benzer ad çevrilmez)
 ALAN_GECIS    = {"j8b.net": "evbil.com", "api.j8b.net": "api.evbil.com"}
@@ -923,10 +925,10 @@ class Agent:
             item = {"entity_id": eid, "domain": eid.split(".", 1)[0], "device_class": attr.get("device_class", ""), "name": attr.get("friendly_name", eid), "device_id": "", "area_id": "",
                     "unit": attr.get("unit_of_measurement", ""), "supported_features": int(attr.get("supported_features") or 0), "icon": attr.get("icon", ""), "disabled": False, "hidden": False}
             out_ent.append(item); self.registry[eid] = item
-        # 0.4.0: j8b sanal hava cihazı (HA koordinatları varsa). Varsayılan açığa çıkmış sayılmaz; kullanıcı Cihazlar'dan işaretler (hava özel veri değildir ama kural aynı).
+        # 0.4.0: EvBil sanal hava cihazı (HA koordinatları varsa). Varsayılan açığa çıkmış sayılmaz; kullanıcı Cihazlar'dan işaretler (hava özel veri değildir ama kural aynı).
         if self.lat is not None:
-            out_dev.append({"device_id": "j8b_cloudless", "name": "j8b Hava", "manufacturer": "j8b", "model": "Open-Meteo", "area_id": "", "integration": "j8b", "iot_class": "cloud_polling", "sw_version": AGENT_VERSION})
-            item = {"entity_id": WEATHER_EID, "domain": "weather", "device_class": "", "name": "Hava (j8b)", "device_id": "j8b_cloudless", "area_id": "", "unit": "", "supported_features": 0, "icon": "", "disabled": False, "hidden": False}
+            out_dev.append({"device_id": "j8b_cloudless", "name": "EvBil Hava", "manufacturer": "EvBil", "model": "Open-Meteo", "area_id": "", "integration": "j8b", "iot_class": "cloud_polling", "sw_version": AGENT_VERSION})
+            item = {"entity_id": WEATHER_EID, "domain": "weather", "device_class": "", "name": "Hava (EvBil)", "device_id": "j8b_cloudless", "area_id": "", "unit": "", "supported_features": 0, "icon": "", "disabled": False, "hidden": False}
             out_ent.append(item); self.registry[WEATHER_EID] = item
             if WEATHER_EID in self._states: states[WEATHER_EID] = self._states[WEATHER_EID]
         self.areas = [{"area_id": a["area_id"], "name": a.get("name", ""), "icon": a.get("icon") or ""} for a in areas]
@@ -992,13 +994,13 @@ class Agent:
                 "backup": True, "installable": True, "self": False}
 
     def kap_j8b_item(self):
-        """0.16.0: j8b'nin kendisi. Kurulu = çalışan ajan; son = güncelleyicinin okuduğu yayınlanmış sürüm (eklenti mağazasıyla aynı)."""
+        """0.16.0: EvBil'in kendisi. Kurulu = çalışan ajan; son = güncelleyicinin okuduğu yayınlanmış sürüm (eklenti mağazasıyla aynı)."""
         if not self.kap_aktif(): return None
         j = self.kap.get("j8b") or {}
-        if not j.get("kurulu"): return None                       # eski güncelleyici: j8b işini bilmiyor
+        if not j.get("kurulu"): return None                       # eski güncelleyici: EvBil işini bilmiyor
         son = str(j.get("son") or ""); is_ = self.kap.get("is") or {}; b = self.kap_bekleyen or {}
         suruyor = b.get("is") == "j8b" or is_.get("is") == "j8b" and is_.get("asama") in KAP_SURUYOR
-        return {"entity_id": J8B_EID, "kind": "addon", "title": "j8b", "installed": AGENT_VERSION, "latest": son or AGENT_VERSION,
+        return {"entity_id": J8B_EID, "kind": "addon", "title": "EvBil", "installed": AGENT_VERSION, "latest": son or AGENT_VERSION,
                 "available": bool(son) and surum_t(son) > surum_t(AGENT_VERSION), "in_progress": suruyor, "pct": None,
                 "release_url": "https://github.com/sezaicetin/j8b-addons", "summary": "", "skipped": None, "auto": False,
                 "backup": False, "installable": True, "self": True}
@@ -1081,7 +1083,7 @@ class Agent:
         os.replace(tmp, yol)
 
     async def kap_kur_j8b(self):
-        """j8b kendini günceller: istek yazılır, ack hemen döner. Güncelleyici bu kapsayıcıyı yeniden kurar;
+        """EvBil kendini günceller: istek yazılır, ack hemen döner. Güncelleyici bu kapsayıcıyı yeniden kurar;
         sonucu (kimlik diskte) yeni sürümdeki ajan, başarısızsa geri dönen eski ajan bildirir."""
         k = self.kap_j8b_item()
         if not k["available"]: raise RuntimeError("Bu öğe için yüklenecek güncelleme yok")
@@ -1091,7 +1093,7 @@ class Agent:
         try: self.kap_istek_yaz(rid, k["latest"], "j8b")
         except OSError as e:
             self.kap_bekleyen_yaz(None); raise RuntimeError("Güncelleme isteği yazılamadı: " + str(e)[:100])
-        log.info("j8b güncelleme isteği kutuya verildi: %s → %s", AGENT_VERSION, k["latest"])
+        log.info("EvBil güncelleme isteği kutuya verildi: %s → %s", AGENT_VERSION, k["latest"])
         self.schedule_updates()
 
     async def kap_kur(self, c):
@@ -1333,7 +1335,7 @@ class Agent:
             await self.ha.call({"type": "call_service", "domain": "media_player", "service": "turn_on", "service_data": {}, "target": {"entity_id": eid}})
         except Exception as e:
             if not gonderildi:
-                raise RuntimeError("TV'yi açmak için j8b'nin TV'yi bir kez açıkken görmesi gerekir: TV'yi kendi kumandasıyla bir kez "
+                raise RuntimeError("TV'yi açmak için EvBil'in TV'yi bir kez açıkken görmesi gerekir: TV'yi kendi kumandasıyla bir kez "
                                    "açın, birkaç dakika sonra buradan açılır. (" + str(e)[:60] + ")")
             log.info("HA turn_on desteklemiyor (%s) — uyandırma paketi gönderildi", str(e)[:60])
 
@@ -1488,7 +1490,7 @@ class Agent:
             raise RuntimeError("Home Assistant şu an yanıt vermiyor (yeniden başlıyor olabilir)")
         eid = str(c.get("entity_id") or "")
         if eid == WEATHER_EID:
-            raise ValueError("j8b Hava sanal bir cihaz; Home Assistant kayıt defterinde yok")
+            raise ValueError("EvBil Hava sanal bir cihaz; Home Assistant kayıt defterinde yok")
         if eid not in self.ent_platform:
             # benzersiz kimliği (unique_id) olmayan varlıklar HA kayıt defterinde değildir → HA da düzenletmez
             raise ValueError("Bu cihaz Home Assistant'ta düzenlenemiyor (benzersiz kimliği yok); adını entegrasyonu belirliyor")
@@ -1524,7 +1526,7 @@ class Agent:
         if not self.ha_up or self.ha is None:
             raise RuntimeError("Home Assistant şu an yanıt vermiyor (yeniden başlıyor olabilir)")
         dev = str(c.get("device_id") or "")
-        if dev == "j8b_cloudless": raise ValueError("j8b Hava sanal bir cihaz; Home Assistant kayıt defterinde yok")
+        if dev == "j8b_cloudless": raise ValueError("EvBil Hava sanal bir cihaz; Home Assistant kayıt defterinde yok")
         if dev not in self.dev_info: raise ValueError("Bu cihaz Home Assistant'ta bulunamadı")
         msg = {"type": "config/device_registry/update", "device_id": dev}
         if "name" in c: msg["name_by_user"] = str(c["name"]).strip()[:100] or None
@@ -1800,7 +1802,7 @@ class Agent:
                 kind, data = None, None
             if kind == "revoked":
                 log.error("Bulut bağlantı kimliğini reddediyor (%s). Seyrek denenmeye devam ediliyor; yerel mod ve otomasyonlar çalışıyor. "
-                          "Sorun sürerse j8b uygulamasında Ev ayarları → Yeniden eşleştirme kodu ile yeni kod alıp Yapılandırma'daki pair_code alanına yazın.", data)
+                          "Sorun sürerse EvBil uygulamasında Ev ayarları → Yeniden eşleştirme kodu ile yeni kod alıp Yapılandırma'daki pair_code alanına yazın.", data)
                 continue
             try:
                 if kind == "connected":
