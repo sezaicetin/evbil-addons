@@ -11,6 +11,8 @@ Ortam:
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.24.1: DÜZELTME — imajda /app/j8b_agent.py bağlantısı (Docker compose entrypoint eski adı çağırıyordu, 0.24.0 açılmadı);
+        güncelleme öğesinin yayın bağlantısı evbil-addons.
 0.24.0: AD GEÇİŞİ — ajan dosyası evbil_agent.py, ortam değişkenleri EVBIL_* (eski J8B_* de okunur). Davranış, veri dosyaları
         (/data/j8b_*.json) ve kimlikler DEĞİŞMEDİ.
 0.23.0: MARKA EvBil — görünen adlar (sanal hava cihazı "EvBil Hava", güncelleme öğesi başlığı, iletiler) ve eklenti
@@ -87,7 +89,7 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.24.0"
+AGENT_VERSION = "0.24.1"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -1007,7 +1009,7 @@ class Agent:
         suruyor = b.get("is") == "j8b" or is_.get("is") == "j8b" and is_.get("asama") in KAP_SURUYOR
         return {"entity_id": EVBIL_EID, "kind": "addon", "title": "EvBil", "installed": AGENT_VERSION, "latest": son or AGENT_VERSION,
                 "available": bool(son) and surum_t(son) > surum_t(AGENT_VERSION), "in_progress": suruyor, "pct": None,
-                "release_url": "https://github.com/sezaicetin/j8b-addons", "summary": "", "skipped": None, "auto": False,
+                "release_url": "https://github.com/sezaicetin/evbil-addons", "summary": "", "skipped": None, "auto": False,
                 "backup": False, "installable": True, "self": True}
 
     @staticmethod

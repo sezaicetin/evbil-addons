@@ -7,8 +7,10 @@ ARG BUILD_VERSION=dev
 # paho-mqtt + aiohttp: aarch64/amd64 musl icin hazir wheel var (PyPI'da dogrulandi 2026-11-16); derleme yok
 RUN pip3 install --no-cache-dir "paho-mqtt>=2,<3" "aiohttp>=3.9,<4" tzdata
 COPY evbil_agent.py /app/evbil_agent.py
+# 0.24.1: eski ad uyumu — Docker kurulumlarının compose'u entrypoint ["python3", "/app/j8b_agent.py"] ile başlatıyor (0.24.0 bu yüzden çöktü)
+RUN ln -s /app/evbil_agent.py /app/j8b_agent.py
 COPY run.sh /run.sh
 RUN chmod a+x /run.sh
 # Supervisor'un hazir imajda aradigi etiketler
-LABEL io.hass.name="evbil" io.hass.description="j8b bulut ajani" io.hass.type="addon" io.hass.arch="${BUILD_ARCH}" io.hass.version="${BUILD_VERSION}" org.opencontainers.image.source="https://github.com/sezaicetin/evbil-addons"
+LABEL io.hass.name="evbil" io.hass.description="EvBil bulut ajani" io.hass.type="addon" io.hass.arch="${BUILD_ARCH}" io.hass.version="${BUILD_VERSION}" org.opencontainers.image.source="https://github.com/sezaicetin/evbil-addons"
 CMD [ "/run.sh" ]
