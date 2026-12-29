@@ -6,11 +6,16 @@ Aynı kod: (1) Mac'te geliştirme, (2) HA add-on konteyneri, (3) bağımsız Doc
 Ortam:
   HA_URL        http://192.168.1.225:8123        (add-on'da http://supervisor/core)
   HA_TOKEN      uzun ömürlü token                 (add-on'da SUPERVISOR_TOKEN)
-  J8B_API       https://api.j8b.net              (lab: http://127.0.0.1:8095)
+  J8B_API       https://api.evbil.com            (lab: http://127.0.0.1:8095)
   PAIR_CODE     ilk çalıştırmada eşleştirme kodu; sonrası STATE_FILE'dan okunur
   STATE_FILE    ./.home.json (uuid + mqtt kimliği)  — add-on'da /data/home.json
   INSTALL_TYPE  os | container | core | dev
 İlke: config gelmeden hiçbir state yayınlanmaz; yalnız expose listesindekiler çıkar; attributes'tan kayıt defterinde olanlar atılır.
+0.21.0: ALAN ADI GEÇİŞİ (j8b.net → evbil.com) — j8b.net 2027-02'de bitiyor. Eşleşme dosyasındaki broker adresi (j8b.net) ve
+        eklenti seçeneğindeki api_url (api.j8b.net) SAKLANDIĞI GİBİ kalır; açılışta yalnız bu iki ESKİ adres yenisine çevrilir.
+        Yeni adres TLS el sıkışmasıyla (sertifika + ad doğrulanarak) sınanır; hazır değilse eskisiyle devam edilir (sunucu
+        geçişinden önce kurulan ajan kopmaz). ESKI_ALAN_SON'dan sonra eski alana HİÇ bağlanılmaz: süresi dolan alan adını
+        başkası alırsa broker parolası ona gitmesin. Başka adresler (lab, kendi sunucusu) olduğu gibi kullanılır.
 0.20.0: ZIGBEE KATILIM BİLDİRİMİ — zigbee_permit artık HA'nın "zha/devices/permit" aboneliğiyle açılır (HA'nın kendi
         "Cihaz ekle" ekranının yolu); pencere boyunca katılan HER cihaz (yeni ya da zaten kayıtlı olup yeniden bağlanan)
         event/zigbee_join {device_id, name, ts} ile buluta bildirilir → uygulama "X yeniden bağlandı" yazar. Pencere bitince
@@ -76,7 +81,7 @@ except Exception:  # pragma: no cover
 import aiohttp
 import paho.mqtt.client as mqtt
 
-AGENT_VERSION = "0.20.0"
+AGENT_VERSION = "0.21.0"
 START_TS = time.time()
 log = logging.getLogger("j8b")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
@@ -90,7 +95,7 @@ _SUP = os.environ.get("SUPERVISOR_TOKEN", "")
 HA_URL     = os.environ.get("HA_URL") or ("http://supervisor/core" if _SUP else "http://127.0.0.1:8123")
 HA_URL     = HA_URL.rstrip("/")
 HA_TOKEN   = os.environ.get("HA_TOKEN") or _SUP
-J8B_API    = (os.environ.get("J8B_API") or _OPTS.get("api_url") or "https://api.j8b.net").rstrip("/")
+J8B_API    = (os.environ.get("J8B_API") or _OPTS.get("api_url") or "https://api.j8b.net").rstrip("/")   # 0.21.0: eski ad bilerek; api_gecir hazırsa yenisine çevirir
 PAIR_CODE  = os.environ.get("PAIR_CODE") or str(_OPTS.get("pair_code") or "").strip().upper()
 STATE_FILE = os.environ.get("STATE_FILE") or ("/data/home.json" if os.path.isdir("/data") else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".home.json"))
 INSTALL    = os.environ.get("INSTALL_TYPE") or ("os" if _SUP else "dev")
@@ -104,6 +109,44 @@ KAP_SURUYOR = {"indiriliyor", "durduruluyor", "kopyalaniyor", "baslatiliyor", "b
 CORE_EID   = "update.home_assistant_core_update"
 J8B_EID    = "update.j8b_update"                 # 0.16.0: Docker kurulumunda j8b'nin kendi güncellemesi (HAOS'taki eklenti öğesiyle aynı ad)
 KAP_BEKLEYEN = os.path.join(os.path.dirname(STATE_FILE) or ".", "kap_bekleyen.json")   # j8b kendini güncellerken ajan kapanır; istek kimliği burada yaşar
+
+# ---- 0.21.0 alan adı geçişi: eski ad → yeni ad (yalnız tam eşleşme; alt alan/benzer ad çevrilmez)
+ALAN_GECIS    = {"j8b.net": "evbil.com", "api.j8b.net": "api.evbil.com"}
+ESKI_ALAN_SON = "2027-02-01"       # bu günden sonra eski alana bağlanılmaz (j8b.net yenilenmiyor)
+
+def _tls_ulasilir(host, port, tls=True, sure=6):
+    """host:port'a bağlanır; tls ise sertifikayı VE adı doğrular. Yalnız açılışta, yürütücüde (döngüyü tıkamaz)."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=sure) as s:
+            if tls:
+                with ssl.create_default_context().wrap_socket(s, server_hostname=host): pass
+        return True
+    except Exception as e:
+        log.info("%s:%s sınaması başarısız: %s", host, port, e)
+        return False
+
+def alan_gecir(host, port, tls=True, bugun=None, sina=_tls_ulasilir):
+    """Eski alan → yeni alan. Yeni hazırsa (ya da eski alanın son günü geçtiyse) yeniyi, değilse eskiyi döndürür."""
+    yeni = ALAN_GECIS.get(str(host or "").strip().lower().rstrip("."))
+    if not yeni: return host
+    if (bugun or time.strftime("%Y-%m-%d")) >= ESKI_ALAN_SON:
+        log.info("Alan adı geçişi: %s → %s (eski alanın süresi doldu)", host, yeni); return yeni
+    if sina(yeni, port, tls):
+        log.info("Alan adı geçişi: %s → %s", host, yeni); return yeni
+    log.warning("Yeni adres %s:%s henüz hazır değil; eski %s ile devam (sonraki açılışta yeniden denenir)", yeni, port, host)
+    return host
+
+def api_gecir(url, **kw):
+    """https://api.j8b.net[/yol] → https://api.evbil.com[/yol] (alan_gecir kurallarıyla). Diğer adresler aynen."""
+    from urllib.parse import urlsplit, urlunsplit
+    try: u = urlsplit(url)
+    except ValueError: return url
+    if not u.hostname or u.hostname.lower() not in ALAN_GECIS: return url
+    tls = u.scheme == "https"
+    port = u.port or (443 if tls else 80)
+    h = alan_gecir(u.hostname, port, tls, **kw)
+    if h == u.hostname: return url
+    return urlunsplit((u.scheme, h + (":%d" % u.port if u.port else ""), u.path, u.query, u.fragment))
 
 def surum_t(v):
     try: return tuple(int(x) for x in str(v).split("."))
@@ -166,7 +209,8 @@ async def ensure_paired(session):
     except Exception as e:
         log.warning("HA sürümü okunamadı: %s", e)
     body = {"code": PAIR_CODE, "agent": AGENT_VERSION, "ha": ha_ver, "haos": HAOS_VERSION, "install": INSTALL}
-    async with session.post(J8B_API + "/v1/agent/pair", json=body) as r:
+    api = await asyncio.get_running_loop().run_in_executor(None, api_gecir, J8B_API)   # 0.21.0
+    async with session.post(api + "/v1/agent/pair", json=body) as r:
         j = await r.json()
     if not j.get("status"):
         log.error("Eşleşme reddedildi: %s", j.get("error")); sys.exit(3)
@@ -1693,7 +1737,8 @@ class Agent:
             try: await self.yerel.baslat()
             except Exception as e: log.error("Yerel sunucu açılamadı (port %d): %s — internetsiz çalışma kapalı", LOCAL_PORT, e)
             m = self.st["mqtt"]
-            self.mq.connect_async(m["host"], int(m["port"]), keepalive=60); self.mq.loop_start()
+            host = await asyncio.get_running_loop().run_in_executor(None, alan_gecir, m["host"], int(m["port"]), bool(m.get("tls")))   # 0.21.0
+            self.mq.connect_async(host, int(m["port"]), keepalive=60); self.mq.loop_start()
             ha_task = asyncio.create_task(self.ha_loop())
             if INSTALL == "container": self.kap_task = asyncio.create_task(self.kap_loop())
             try:
